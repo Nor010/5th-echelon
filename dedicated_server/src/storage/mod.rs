@@ -524,6 +524,112 @@ impl Storage {
             .await?;
         Ok(())
     }
+
+    /// Save a game event to the database.
+    pub async fn save_game_event_async(
+        &self,
+        game_session_id: u32,
+        user_id: u32,
+        event_type: &str,
+        event_data: Option<&str>,
+    ) -> Result<()> {
+        sqlx::query(
+            "INSERT INTO game_events (game_session_id, user_id, event_type, event_data) VALUES (?, ?, ?, ?)"
+        )
+        .bind(game_session_id)
+        .bind(user_id)
+        .bind(event_type)
+        .bind(event_data)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Get the active game session ID for a user.
+    pub async fn get_active_session_for_user_async(&self, user_id: u32) -> Result<Option<u32>> {
+        let row = sqlx::query_as::<_, (Option<u32>,)>(
+            "SELECT g.id FROM game_sessions g
+             INNER JOIN participants p ON g.id = p.game_id
+             WHERE p.user_id = ? AND g.destroyed_at IS NULL
+             ORDER BY g.created_at DESC
+             LIMIT 1"
+        )
+        .bind(user_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        
+        Ok(row.and_then(|r| r.0))
+    }
+
+    /// Increment a coop statistic for a user in a session.
+    pub async fn increment_coop_stat_async(
+        &self,
+        game_session_id: u32,
+        user_id: u32,
+        stat_type: &str,
+    ) -> Result<()> {
+        // First ensure the record exists
+        sqlx::query(
+            "INSERT OR IGNORE INTO coop_statistics (game_session_id, user_id, kills, deaths, detects, revives)
+             VALUES (?, ?, 0, 0, 0, 0)"
+        )
+        .bind(game_session_id)
+        .bind(user_id)
+        .execute(&self.pool)
+        .await?;
+        
+        // Update the corresponding stat
+        let column = match stat_type {
+            "kills" => "kills = kills + 1",
+            "deaths" => "deaths = deaths + 1",
+            "detects" => "detects = detects + 1",
+            "revives" => "revives = revives + 1",
+            _ => return Err(eyre!("Invalid stat type: {}", stat_type)),
+        };
+        
+        let query = format!(
+            "UPDATE coop_statistics SET {}, updated_at = CURRENT_TIMESTAMP WHERE game_session_id = ? AND user_id = ?",
+            column
+        );
+        
+        sqlx::query(&query)
+            .bind(game_session_id)
+            .bind(user_id)
+            .execute(&self.pool)
+            .await?;
+        
+        Ok(())
+    }
+
+    /// Get coop statistics for all players in a session.
+    pub async fn get_coop_statistics_async(&self, game_session_id: u32) -> Result<Vec<CoopStatistic>> {
+        Ok(sqlx::query_as(
+            "SELECT cs.user_id, u.username, cs.kills, cs.deaths, cs.detects, cs.revives
+             FROM coop_statistics cs
+             INNER JOIN users u ON cs.user_id = u.id
+             WHERE cs.game_session_id = ?"
+        )
+        .bind(game_session_id)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    // Synchronous wrappers
+    pub fn save_game_event(&self, game_session_id: u32, user_id: u32, event_type: &str, event_data: Option<&str>) -> Result<()> {
+        run(self.save_game_event_async(game_session_id, user_id, event_type, event_data))?
+    }
+
+    pub fn get_active_session_for_user(&self, user_id: u32) -> Result<Option<u32>> {
+        run(self.get_active_session_for_user_async(user_id))?
+    }
+
+    pub fn increment_coop_stat(&self, game_session_id: u32, user_id: u32, stat_type: &str) -> Result<()> {
+        run(self.increment_coop_stat_async(game_session_id, user_id, stat_type))?
+    }
+
+    pub fn get_coop_statistics(&self, game_session_id: u32) -> Result<Vec<CoopStatistic>> {
+        run(self.get_coop_statistics_async(game_session_id))?
+    }
 }
 
 #[derive(Debug, sqlx::FromRow)]
@@ -557,4 +663,14 @@ pub struct Invite {
     pub id: i64,
     pub sender: u32,
     pub receiver: u32,
+}
+
+#[derive(Debug, sqlx::FromRow)]
+pub struct CoopStatistic {
+    pub user_id: u32,
+    pub username: String,
+    pub kills: i32,
+    pub deaths: i32,
+    pub detects: i32,
+    pub revives: i32,
 }

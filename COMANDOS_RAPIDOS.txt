@@ -1,0 +1,36 @@
+# Comandos Rápidos - Copiar y Pegar
+
+# ============================================
+# PASO 1: Navegar al proyecto
+# ============================================
+cd C:\Users\MainorDavidAguilar\Documents\GitHub\5th-echelon
+
+# ============================================
+# PASO 2: Verificar herramientas
+# ============================================
+rustc --version
+cargo --version
+protoc --version
+
+# ============================================
+# PASO 3: Compilar (primera vez ~10-20 min)
+# ============================================
+cargo build -p dedicated_server
+
+# ============================================
+# PASO 4: Ejecutar servidor
+# ============================================
+cargo run -p dedicated_server
+
+# ============================================
+# PASO 5: Verificar base de datos
+# ============================================
+# En otra ventana de PowerShell, mientras el servidor corre:
+
+Test-Path 5th-echelon.db
+
+# Si tienes sqlite3:
+sqlite3 5th-echelon.db ".tables"
+sqlite3 5th-echelon.db ".schema game_events"
+sqlite3 5th-echelon.db ".schema coop_statistics"
+

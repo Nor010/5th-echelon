@@ -1,5 +1,7 @@
 //! Implements the `TrackingProtocol3Server` for handling tracking-related requests.
 
+use std::sync::Arc;
+
 use quazal::prudp::ClientRegistry;
 use quazal::rmc::Error;
 use quazal::rmc::Protocol;
@@ -14,9 +16,12 @@ use crate::protocols::tracking_service::tracking_protocol_3::SendTagsRequest;
 use crate::protocols::tracking_service::tracking_protocol_3::SendTagsResponse;
 use crate::protocols::tracking_service::tracking_protocol_3::TrackingProtocol3Server;
 use crate::protocols::tracking_service::tracking_protocol_3::TrackingProtocol3ServerTrait;
+use crate::storage::Storage;
 
 /// Implementation of the `TrackingProtocol3ServerTrait` for handling tracking requests.
-struct TrackingProtocol3ServerImpl;
+struct TrackingProtocol3ServerImpl {
+    storage: Arc<Storage>,
+}
 
 impl<T> TrackingProtocol3ServerTrait<T> for TrackingProtocol3ServerImpl {
     /// Handles the `GetConfiguration` request, returning a list of tracking tags.
@@ -119,15 +124,68 @@ impl<T> TrackingProtocol3ServerTrait<T> for TrackingProtocol3ServerImpl {
     /// This function requires the client to be logged in.
     fn send_tags(
         &self,
-        _logger: &Logger,
+        logger: &Logger,
         _ctx: &Context,
         ci: &mut ClientInfo<T>,
-        _request: SendTagsRequest,
+        request: SendTagsRequest,
         _client_registry: &ClientRegistry<T>,
         _socket: &std::net::UdpSocket,
     ) -> Result<SendTagsResponse, Error> {
-        // Ensure the client is logged in before processing the tags.
-        login_required(&*ci)?;
+        let user_id = login_required(&*ci)?;
+        
+        // Try to get active session for the user
+        let Some(game_session_id) = self.storage.get_active_session_for_user(user_id)
+            .map_err(|e| {
+                error!(logger, "Error getting active session for user {}: {e}", user_id);
+                Error::InternalError
+            })? else {
+            // User is not in an active session, just log and continue
+            debug!(logger, "User {} not in active session, skipping stat updates", user_id);
+            return Ok(SendTagsResponse);
+        };
+        
+        // Process each tag received
+        for tag in &request.tag_data {
+            let event_type = &tag.tag;
+            
+            // Save event to game_events table
+            if let Err(e) = self.storage.save_game_event(
+                game_session_id,
+                user_id,
+                event_type,
+                Some(&tag.attributes),
+            ) {
+                warn!(logger, "Error saving game event: {e}");
+            }
+            
+            // Update statistics based on event type
+            let stat_type = match event_type.as_str() {
+                "PLAYER_KILL" => {
+                    info!(logger, "Player {} got a kill in session {}", user_id, game_session_id);
+                    Some("kills")
+                }
+                "PLAYER_DEATH" => {
+                    info!(logger, "Player {} died in session {}", user_id, game_session_id);
+                    Some("deaths")
+                }
+                "PLAYER_DETECT" => {
+                    debug!(logger, "Player {} detected in session {}", user_id, game_session_id);
+                    Some("detects")
+                }
+                "PLAYER_REVIVE" => {
+                    info!(logger, "Player {} revived someone in session {}", user_id, game_session_id);
+                    Some("revives")
+                }
+                _ => None,
+            };
+            
+            if let Some(stat) = stat_type {
+                if let Err(e) = self.storage.increment_coop_stat(game_session_id, user_id, stat) {
+                    warn!(logger, "Error incrementing stat {} for user {} in session {}: {e}", stat, user_id, game_session_id);
+                }
+            }
+        }
+        
         Ok(SendTagsResponse)
     }
 }
@@ -136,6 +194,8 @@ impl<T> TrackingProtocol3ServerTrait<T> for TrackingProtocol3ServerImpl {
 ///
 /// This function is typically used to register the tracking protocol
 /// with the server's protocol dispatcher.
-pub fn new_protocol<T: 'static>() -> Box<dyn Protocol<T>> {
-    Box::new(TrackingProtocol3Server::new(TrackingProtocol3ServerImpl))
+pub fn new_protocol<T: 'static>(storage: Arc<Storage>) -> Box<dyn Protocol<T>> {
+    Box::new(TrackingProtocol3Server::new(TrackingProtocol3ServerImpl {
+        storage,
+    }))
 }

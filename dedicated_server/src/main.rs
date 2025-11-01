@@ -98,7 +98,7 @@ fn start_server(logger: &slog::Logger, ctx: &Context, storage: &Arc<Storage>, is
         handler.register_protocol(privileges::new_protocol());
         handler.register_protocol(secure::new_protocol());
         handler.register_protocol(tracking_ext::new_protocol());
-        handler.register_protocol(tracking::new_protocol());
+        handler.register_protocol(tracking::new_protocol(Arc::clone(storage)));
         handler.register_protocol(ubi_acc_mgmt::new_protocol(Arc::clone(storage)));
         handler.register_protocol(uplay_win::new_protocol());
         handler.register_protocol(user_storage::new_protocol());
